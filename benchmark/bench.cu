@@ -31,6 +31,7 @@ static const KernelEntry kKernels[] = {
     {5, "blocktile_2d", launch_k5},
     {6, "vectorized", launch_k6},
     {7, "bank_conflict_free", launch_k7},
+    {8, "autotuned", launch_k8},
 };
 
 static void usage(const char *prog) {
