@@ -25,6 +25,7 @@
 
 static const KernelEntry kKernels[] = {
     {1, "naive", launch_k1},
+    {2, "coalesced", launch_k2},
 };
 
 static void usage(const char *prog) {
