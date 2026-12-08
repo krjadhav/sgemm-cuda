@@ -29,5 +29,3 @@ struct KernelEntry {
     const char *name;
     KernelFn fn;
 };
-
-const KernelEntry *kernel_table(int *count);

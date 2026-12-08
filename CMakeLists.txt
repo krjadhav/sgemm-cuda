@@ -28,6 +28,11 @@ if(ENABLE_LINEINFO)
     target_compile_options(sgemm_bench PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>)
 endif()
 
+find_package(OpenMP QUIET)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(sgemm_bench PRIVATE OpenMP::OpenMP_CXX)
+endif()
+
 if(USE_CUBLAS)
     find_package(CUDAToolkit QUIET)
     if(CUDAToolkit_FOUND AND TARGET CUDA::cublas)

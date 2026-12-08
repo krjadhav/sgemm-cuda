@@ -1,0 +1,6 @@
+#pragma once
+
+#include "common.h"
+
+void launch_k1(const float *A, const float *B, float *C, GemmShape shape,
+               cudaStream_t stream);
