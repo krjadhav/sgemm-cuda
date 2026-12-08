@@ -27,6 +27,7 @@ static const KernelEntry kKernels[] = {
     {1, "naive", launch_k1},
     {2, "coalesced", launch_k2},
     {3, "smem_blocking", launch_k3},
+    {4, "blocktile_1d", launch_k4},
 };
 
 static void usage(const char *prog) {
