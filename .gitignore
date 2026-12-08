@@ -1,0 +1,12 @@
+build/
+*.o
+*.out
+sgemm_bench
+results/bench.csv
+results/perf.png
+.DS_Store
+__pycache__/
+.local/
+.agents/
+.claude/
+skills-lock.json
