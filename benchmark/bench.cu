@@ -32,6 +32,7 @@ static const KernelEntry kKernels[] = {
     {6, "vectorized", launch_k6},
     {7, "bank_conflict_free", launch_k7},
     {8, "autotuned", launch_k8},
+    {9, "warp_tiling", launch_k9},
 };
 
 static void usage(const char *prog) {
