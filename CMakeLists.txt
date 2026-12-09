@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.18)
-project(sgemm_cuda LANGUAGES CXX CUDA)
 
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     set(CMAKE_CUDA_ARCHITECTURES 80)
 endif()
+
+project(sgemm_cuda LANGUAGES CXX CUDA)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,7 +21,7 @@ add_executable(sgemm_bench benchmark/bench.cu src/cpu_ref.cpp ${KERNEL_SOURCES})
 target_include_directories(sgemm_bench PRIVATE include)
 
 target_compile_options(sgemm_bench PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-O3 --use_fast_math -lineinfo>
+    $<$<COMPILE_LANGUAGE:CUDA>:-O3>
     $<$<COMPILE_LANGUAGE:CXX>:-O3>
 )
 

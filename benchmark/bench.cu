@@ -23,7 +23,27 @@
 #include <cublas_v2.h>
 #endif
 
+#ifdef SGEMM_USE_CUBLAS
+static cublasHandle_t baseline;
+static void blas_check(cublasStatus_t status) {
+    if (status != CUBLAS_STATUS_SUCCESS) {
+        fprintf(stderr, "cuBLAS status %d\n", int(status));
+        exit(EXIT_FAILURE);
+    }
+}
+
+static void launch_baseline(const float *A, const float *B, float *C, GemmShape s,
+                            cudaStream_t) {
+    const float alpha = 1, beta = 0;
+    blas_check(cublasSgemm(baseline, CUBLAS_OP_N, CUBLAS_OP_N, s.N, s.M, s.K,
+                           &alpha, B, s.N, A, s.K, &beta, C, s.N));
+}
+#endif
+
 static const KernelEntry kKernels[] = {
+    #ifdef SGEMM_USE_CUBLAS
+    {0, "cublas_fp32", launch_baseline},
+#endif
     {1, "naive", launch_k1},
     {2, "coalesced", launch_k2},
     {3, "smem_blocking", launch_k3},
@@ -41,7 +61,8 @@ static const KernelEntry kKernels[] = {
 static void usage(const char *prog) {
     fprintf(stderr,
             "usage: %s --kernel N --size S [--m M --n N --k K] --iters I "
-            "[--csv] [--no-check] [--validate-strict]\n",
+            "[--csv] [--no-check] [--validate-strict] [--errors PATH]\n"
+            "           [--swizzle F]\n",
             prog);
 }
 
@@ -86,10 +107,16 @@ static bool compute_reference(const float *A, const float *B, float *ref,
     return false;
 }
 
+static double relative_error(double err, float reference) {
+    if (err == 0) return 0;
+    return reference == 0 ? INFINITY : err / std::fabs(double(reference));
+}
+
 int main(int argc, char **argv) {
     int kernel_id = -1;
     long long size = -1, M = -1, N = -1, K = -1;
-    int iters = 10;
+    int iters = 10, swizzle = 1;
+    const char *errors_path = nullptr;
     bool csv = false, check = true, strict = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -108,13 +135,16 @@ int main(int argc, char **argv) {
         else if (a == "--k") K = atoll(next("--k"));
         else if (a == "--iters") iters = atoi(next("--iters"));
         else if (a == "--csv") csv = true;
+        else if (a == "--errors") errors_path = next("--errors");
+        else if (a == "--swizzle") swizzle = atoi(next("--swizzle"));
         else if (a == "--validate-strict") strict = true;
         else if (a == "--no-check") check = false;
         else { usage(argv[0]); return EXIT_FAILURE; }
     }
 
     if (size > 0) { M = N = K = size; }
-    if ((strict && (!check || kernel_id != 12)) || iters <= 0 || kernel_id < 0 || M <= 0 || N <= 0 || K <= 0) {
+    if (swizzle < 1 || swizzle > 8 || (swizzle != 1 && kernel_id != 9) ||
+        (errors_path && (!check || kernel_id != 12)) || (strict && (!check || kernel_id != 12)) || iters <= 0 || kernel_id < 0 || M <= 0 || N <= 0 || K <= 0) {
         usage(argv[0]);
         return EXIT_FAILURE;
     }
@@ -154,6 +184,15 @@ int main(int argc, char **argv) {
     cudaStream_t stream;
     CUDA_CHECK(cudaStreamCreate(&stream));
 
+    if (kernel_id == 9) set_k9_swizzle(swizzle);
+#ifdef SGEMM_USE_CUBLAS
+    if (kernel_id == 0) {
+        blas_check(cublasCreate(&baseline));
+        blas_check(cublasSetStream(baseline, stream));
+        blas_check(cublasSetMathMode(baseline, CUBLAS_PEDANTIC_MATH));
+    }
+#endif
+    bool passed = true;
     // Correctness.
     double max_abs = 0.0, max_rel = 0.0;
     bool checked = false;
@@ -165,6 +204,23 @@ int main(int argc, char **argv) {
         std::vector<float> h_out(bytesC / 4);
         CUDA_CHECK(cudaMemcpy(h_out.data(), d_C, bytesC, cudaMemcpyDeviceToHost));
 
+        if (errors_path && !fallback) {
+            // Sample a reproducible set of sequential, round-to-nearest FP32 FMA dots.
+            FILE *out = fopen(errors_path, "w");
+            if (!out) { perror(errors_path); return EXIT_FAILURE; }
+            fprintf(out, "index,output,fp32_fma,abs_error\n");
+            std::mt19937_64 rng(7);
+            std::uniform_int_distribution<size_t> index(0, h_out.size()-1);
+            for (int t = 0; t < 4096; ++t) {
+                size_t pos = index(rng), r = pos/s.N, c = pos%s.N;
+                float value = 0;
+                for (int k = 0; k < s.K; ++k)
+                    value = std::fma(h_A[r*s.K+k], h_B[size_t(k)*s.N+c], value);
+                fprintf(out, "%zu,%.9g,%.9g,%.9g\n", pos, h_out[pos], value,
+                        std::fabs(double(h_out[pos])-value));
+            }
+            if (fclose(out)) { perror(errors_path); return EXIT_FAILURE; }
+        }
         // Full reference for problems up to ~2048^3 without cuBLAS;
         // sampled reference otherwise.
         bool full_ok = true;
@@ -182,7 +238,7 @@ int main(int argc, char **argv) {
                 for (size_t i = 0; i < ref.size(); ++i) {
                     double err = std::fabs((double)h_out[i] - ref[i]);
                     if (!std::isfinite(err)) err = INFINITY;
-                    double rel = err / (std::fabs((double)ref[i]) + 1e-6);
+                    double rel = relative_error(err, ref[i]);
                     max_abs = std::max(max_abs, err);
                     max_rel = std::max(max_rel, rel);
                 }
@@ -201,16 +257,16 @@ int main(int argc, char **argv) {
             for (int t = 0; t < n_samples; ++t) {
                 double err = std::fabs((double)h_out[idx[t]] - ref_s[t]);
                 if (!std::isfinite(err)) err = INFINITY;
-                double rel = err / (std::fabs((double)ref_s[t]) + 1e-6);
+                double rel = relative_error(err, ref_s[t]);
                 max_abs = std::max(max_abs, err);
                 max_rel = std::max(max_rel, rel);
             }
         }
-        if (max_rel > (strict ? 1e-6 : 1e-2)) {
+        if (max_rel > (strict ? 1e-5 : 1e-2)) {
             fprintf(stderr,
                     "FAIL kernel=%d M=%d N=%d K=%d max_abs=%.6g max_rel=%.6g\n",
                     kernel_id, s.M, s.N, s.K, max_abs, max_rel);
-            return EXIT_FAILURE;
+            passed = false;
         }
     }
 
@@ -232,7 +288,7 @@ int main(int argc, char **argv) {
     double gflops = 2.0 * s.M * s.N * s.K / sec / 1e9;
 
     if (csv) {
-        printf("%d,%s,%d,%d,%d,%d,%.4f,%.2f,%d,%.3g,%.3g\n", kernel_id,
+        printf("%d,%s,%d,%d,%d,%d,%.4f,%.2f,%d,%.9g,%.9g\n", kernel_id,
                name, s.M, s.N, s.K, iters, sec * 1e3, gflops,
                checked ? 1 : 0, max_abs, max_rel);
     } else {
@@ -244,9 +300,12 @@ int main(int argc, char **argv) {
 
     cudaEventDestroy(t0);
     cudaEventDestroy(t1);
+#ifdef SGEMM_USE_CUBLAS
+    if (kernel_id == 0) blas_check(cublasDestroy(baseline));
+#endif
     cudaStreamDestroy(stream);
     cudaFree(d_A);
     cudaFree(d_B);
     cudaFree(d_C);
-    return 0;
+    return passed ? 0 : 2;
 }

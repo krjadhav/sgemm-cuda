@@ -27,3 +27,4 @@ void launch_k11(const float *A, const float *B, float *C, GemmShape shape,
 bool k12_uses_tensor_cores();
 void launch_k12(const float *A, const float *B, float *C, GemmShape shape,
                 cudaStream_t stream);
+void set_k9_swizzle(int factor);
