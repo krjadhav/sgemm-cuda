@@ -1,0 +1,28 @@
+name: CUDA compile check
+on: [push, workflow_dispatch]
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:12.2.0-devel-ubuntu22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [80, 86, 89]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile translation units
+        shell: bash
+        run: |
+          mkdir -p objects
+          for src in src/*.cu benchmark/bench.cu src/cpu_ref.cpp; do
+            nvcc --compile -std=c++17 -O3 -lineinfo -arch=sm_${{ matrix.arch }} \
+              -Iinclude -DSGEMM_USE_CUBLAS=1 "$src" -o "objects/$(basename "$src").o"
+          done
+      - name: Save disassembly for the K6 and K7 comparison
+        run: |
+          cuobjdump --dump-sass objects/k6_vec.cu.o > k6.sass
+          cuobjdump --dump-sass objects/k7_bankfree.cu.o > k7.sass
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sass-sm${{ matrix.arch }}
+          path: '*.sass'
