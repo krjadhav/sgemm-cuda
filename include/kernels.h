@@ -20,3 +20,5 @@ void launch_k8(const float *A, const float *B, float *C, GemmShape shape,
                cudaStream_t stream);
 void launch_k9(const float *A, const float *B, float *C, GemmShape shape,
                cudaStream_t stream);
+void launch_k10(const float *A, const float *B, float *C, GemmShape shape,
+               cudaStream_t stream);
