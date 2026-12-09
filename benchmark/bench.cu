@@ -34,6 +34,7 @@ static const KernelEntry kKernels[] = {
     {8, "autotuned", launch_k8},
     {9, "warp_tiling", launch_k9},
     {10, "double_buffer", launch_k10},
+    {11, "stream_k", launch_k11},
 };
 
 static void usage(const char *prog) {
