@@ -2,7 +2,7 @@
 // reports GFLOPS.
 //
 //   sgemm_bench --kernel N --size M [--m M --n N --k K] --iters I
-//               [--csv] [--no-check]
+//               [--csv] [--no-check] [--validate-strict]
 //
 // Validation uses cuBLAS when the binary was built with it, otherwise a
 // CPU reference (full for small problems, sampled for large ones).
@@ -35,12 +35,13 @@ static const KernelEntry kKernels[] = {
     {9, "warp_tiling", launch_k9},
     {10, "double_buffer", launch_k10},
     {11, "stream_k", launch_k11},
+    {12, "tc_tf32_fp32", launch_k12},
 };
 
 static void usage(const char *prog) {
     fprintf(stderr,
             "usage: %s --kernel N --size S [--m M --n N --k K] --iters I "
-            "[--csv] [--no-check]\n",
+            "[--csv] [--no-check] [--validate-strict]\n",
             prog);
 }
 
@@ -57,6 +58,8 @@ static bool compute_reference(const float *A, const float *B, float *ref,
 #ifdef SGEMM_USE_CUBLAS
     cublasHandle_t handle;
     if (cublasCreate(&handle) == CUBLAS_STATUS_SUCCESS) {
+        if (cublasSetMathMode(handle, CUBLAS_PEDANTIC_MATH) != CUBLAS_STATUS_SUCCESS)
+            std::exit(EXIT_FAILURE);
         float *d_ref = nullptr;
         CUDA_CHECK(cudaMalloc(&d_ref, sizeof(float) * s.M * s.N));
         CUDA_CHECK(cudaMemset(d_ref, 0, sizeof(float) * s.M * s.N));
@@ -87,7 +90,7 @@ int main(int argc, char **argv) {
     int kernel_id = -1;
     long long size = -1, M = -1, N = -1, K = -1;
     int iters = 10;
-    bool csv = false, check = true;
+    bool csv = false, check = true, strict = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -105,12 +108,13 @@ int main(int argc, char **argv) {
         else if (a == "--k") K = atoll(next("--k"));
         else if (a == "--iters") iters = atoi(next("--iters"));
         else if (a == "--csv") csv = true;
+        else if (a == "--validate-strict") strict = true;
         else if (a == "--no-check") check = false;
         else { usage(argv[0]); return EXIT_FAILURE; }
     }
 
     if (size > 0) { M = N = K = size; }
-    if (kernel_id < 0 || M <= 0 || N <= 0 || K <= 0) {
+    if ((strict && (!check || kernel_id != 12)) || iters <= 0 || kernel_id < 0 || M <= 0 || N <= 0 || K <= 0) {
         usage(argv[0]);
         return EXIT_FAILURE;
     }
@@ -124,6 +128,12 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
 
+    bool fallback = kernel_id == 12 && !k12_uses_tensor_cores();
+    if (strict && fallback) {
+        fprintf(stderr, "Strict K12 validation requires an SM80+ build and GPU.\n");
+        return EXIT_FAILURE;
+    }
+    const char *name = fallback ? "k10_fallback" : entry->name;
     GemmShape s{(int)M, (int)N, (int)K};
     size_t bytesA = sizeof(float) * (size_t)s.M * s.K;
     size_t bytesB = sizeof(float) * (size_t)s.K * s.N;
@@ -171,6 +181,7 @@ int main(int argc, char **argv) {
             if (checked) {
                 for (size_t i = 0; i < ref.size(); ++i) {
                     double err = std::fabs((double)h_out[i] - ref[i]);
+                    if (!std::isfinite(err)) err = INFINITY;
                     double rel = err / (std::fabs((double)ref[i]) + 1e-6);
                     max_abs = std::max(max_abs, err);
                     max_rel = std::max(max_rel, rel);
@@ -189,12 +200,13 @@ int main(int argc, char **argv) {
             checked = true;
             for (int t = 0; t < n_samples; ++t) {
                 double err = std::fabs((double)h_out[idx[t]] - ref_s[t]);
+                if (!std::isfinite(err)) err = INFINITY;
                 double rel = err / (std::fabs((double)ref_s[t]) + 1e-6);
                 max_abs = std::max(max_abs, err);
                 max_rel = std::max(max_rel, rel);
             }
         }
-        if (max_rel > 1e-2) {
+        if (max_rel > (strict ? 1e-6 : 1e-2)) {
             fprintf(stderr,
                     "FAIL kernel=%d M=%d N=%d K=%d max_abs=%.6g max_rel=%.6g\n",
                     kernel_id, s.M, s.N, s.K, max_abs, max_rel);
@@ -221,11 +233,11 @@ int main(int argc, char **argv) {
 
     if (csv) {
         printf("%d,%s,%d,%d,%d,%d,%.4f,%.2f,%d,%.3g,%.3g\n", kernel_id,
-               entry->name, s.M, s.N, s.K, iters, sec * 1e3, gflops,
+               name, s.M, s.N, s.K, iters, sec * 1e3, gflops,
                checked ? 1 : 0, max_abs, max_rel);
     } else {
         printf("kernel %2d (%-16s) M=%d N=%d K=%d  %8.3f ms  %9.2f GFLOP/s",
-               kernel_id, entry->name, s.M, s.N, s.K, sec * 1e3, gflops);
+               kernel_id, name, s.M, s.N, s.K, sec * 1e3, gflops);
         if (checked) printf("  max_abs=%.3g max_rel=%.3g", max_abs, max_rel);
         printf("\n");
     }
